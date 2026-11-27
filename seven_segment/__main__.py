@@ -6,9 +6,9 @@
 from traceback import print_exc
 from sys import stdout
 from os import path
-from re import compile
+from re import compile, fullmatch
+from time import monotonic, sleep
 from argparse import ArgumentParser
-
 from .display import *
 from .clock import Clock
 
@@ -40,6 +40,17 @@ def main():
                             help="Timer start, MM:SS format")
 
         args = parser.parse_args()
+        
+                # Validate timer input before initializing the GPIO hardware.
+        timer_seconds = None
+        if args.mode == 'timer':
+            if args.timerstart is None:
+                raise ValueError("Timer mode requires --timerstart MM:SS")
+            if fullmatch(r"([0-9]{1,2}):([0-5][0-9])", args.timerstart) is None:
+                raise ValueError("Invalid --timerstart. Use MM:SS, with minutes 00-99 and seconds 00-59.")
+            minutes, seconds = map(int, args.timerstart.split(":"))
+            timer_seconds = minutes * 60 + seconds
+
 
         # Setup and Initialize the GPIO pins
         init_display(channels_set)
@@ -73,11 +84,99 @@ def main():
 
         elif args.mode == 'stopwatch':
             # ADD YOUR CODE HERE (then remove 'pass')
-            pass
+            print("Running 'stopwatch' mode ...")
+            # State 0: ready; State 1: running; State 2: stopped.
+            state = 0
+            start_time = None
+            frozen_time = 0.0
+            button_was_pressed = get_button_pressed()
+            last_led_toggle = monotonic()
+            led_state = False
+
+            while True:
+                now = monotonic()
+                button_is_pressed = get_button_pressed()
+                button_released = button_was_pressed and not button_is_pressed
+                button_was_pressed = button_is_pressed
+
+                if button_released:
+                    if state == 0:
+                        state = 1
+                        start_time = monotonic()
+                        last_led_toggle = start_time
+                        led_state = False
+                    elif state == 1:
+                        frozen_time = monotonic() - start_time
+                        state = 2
+                        led_state = True
+                    else:
+                        state = 0
+                        start_time = None
+                        frozen_time = 0.0
+                        led_state = False
+
+                now = monotonic()
+                if state == 1:
+                    elapsed = now - start_time
+                    # Toggle independently of display refresh; elapsed time always
+                    # comes from monotonic(), not from counting loop iterations.
+                    if now - last_led_toggle >= 0.5:
+                        toggles = int((now - last_led_toggle) / 0.5)
+                        if toggles % 2:
+                            led_state = not led_state
+                        last_led_toggle += toggles * 0.5
+                elif state == 2:
+                    elapsed = frozen_time
+                else:
+                    elapsed = 0.0
+
+                tenths = int(elapsed * 10)
+                tenths = min(tenths, 9999)  # Four digits: 999.9 seconds maximum.
+                digits = f"{tenths // 10:03d}{tenths % 10}"
+                activate_displays(digits, decimal_point=[False, False, True, False])
+                set_led(led_state)
+                sleep(0.005)
 
         elif args.mode == 'timer':
             # ADD YOUR CODE HERE (then remove 'pass')
-            pass
+            print(f"Running 'timer' mode from {args.timerstart} ...")
+            deadline = monotonic() + timer_seconds
+            button_was_pressed = get_button_pressed()
+            last_colon_toggle = monotonic()
+            colon_state = True
+            alarm_led_state = False
+            last_led_toggle = monotonic()
+
+            while True:
+                now = monotonic()
+                remaining = max(0, int(deadline - now + 0.999999))
+
+                if remaining > 0:
+                    minutes, seconds = divmod(remaining, 60)
+                    digits = f"{minutes:02d}{seconds:02d}"
+                    if now - last_colon_toggle >= 0.5:
+                        toggles = int((now - last_colon_toggle) / 0.5)
+                        if toggles % 2:
+                            colon_state = not colon_state
+                        last_colon_toggle += toggles * 0.5
+                    activate_displays(digits, set_colon=colon_state)
+                    set_led(False)
+                else:
+                    # At zero, keep displaying 00:00 and blink the LED until
+                    # the button is pressed.
+                    activate_displays("0000", set_colon=True)
+                    if now - last_led_toggle >= 0.5:
+                        toggles = int((now - last_led_toggle) / 0.5)
+                        if toggles % 2:
+                            alarm_led_state = not alarm_led_state
+                        last_led_toggle += toggles * 0.5
+                    set_led(alarm_led_state)
+
+                    if get_button_pressed():
+                        set_led(False)
+                        break
+
+                sleep(0.005)
 
         else:   # args.mode == 'freeform'
 
